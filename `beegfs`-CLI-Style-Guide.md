@@ -38,9 +38,75 @@ status, warnings, and errors still reach the terminal.
   hand-roll rows with `fmt` — that silently drops `--output`.
 - Non-tabular output (nested reports) is modelled once and rendered two ways — human text and
   `json.Marshal` — so the two can't drift. Give any status enum a `MarshalJSON` so it serializes to a
-  stable string. `health check` is the reference. A command that prints human results with `fmt` owns
+  stable string (see Enums). `health check` is the reference. A command that prints human results with `fmt` owns
   its own `--output json` path.
 - Column names are lowercase `snake_case`; they double as JSON keys, so keep them stable.
+
+## Enums
+
+A `String()` a user reads is a display name, not a sentence: it returns the variant in lowercase
+`kebab-case` with no spaces, underscores, angle brackets or trailing numeric value — `needs-resync`,
+`buddy-mirror`, `not-supported`, never `NeedsResync`, `Buddy Mirror`, `<invalid>` or `Not Supported
+(4)`. Acronyms are not special-cased: `tcp`, `rdma`, `raid0`.
+
+This is the same casing as the flag values a user types and the column names they sort by, so one
+rule covers everything a user reads or types. It is also why enums need no exceptions for the places
+a display string doubles as something else — `LegacyId.String()` builds `m:1` straight from
+`NodeType.String()`, the kernel client's ping ioctl passes it through, and generated aliases like
+`buddy_group_meta_1_2` embed it as-is. Under a capitalized convention each of those had to lowercase
+it again by hand, which is a coupling waiting to break.
+
+- Name the zero/sentinel variant in the enum and render it as that name — `invalid`, `unknown` or
+  `unspecified`, whichever the constant is called.
+- A value matching no variant is the one place a number belongs: `unknown(<n>)`. An impossible value
+  stays diagnosable without putting a number in front of every good one.
+- Give the enum a `MarshalJSON` returning `String()`. `Printomatic` hands row values straight to
+  `json.Marshal`, so an enum without one is a word in the table and a bare integer under
+  `--output=json`.
+- A value composed of two enums joins them with `/` — `FileState` renders as
+  `locked-read-write/auto-restore`.
+- Where two enums describe the same thing, share one vocabulary rather than inventing a second.
+  `EntryType` prints `file`/`directory`/`symlink`/`block`/`char`/`fifo`/`socket` because that is
+  what the `type ==` clause of `--filter-files` already accepts, so a type read out of `entry info`
+  can be pasted into a filter.
+
+### Accepting an enum as input
+
+Anything the CLI prints must be typeable back in. An enum parser accepts the exact `kebab-case` form
+plus its `snake_case` and no-separator spellings, all case-insensitively, so `needs-resync`,
+`needs_resync`, `needsresync` and `NeedsResync` all select the same value. Recommend the printed
+form in help and docs; the rest exist so nobody is caught out by a habit or an older script.
+
+Get that from the helpers in `common/beegfs` rather than by hand: `NormalizeEnumInput` folds the
+spellings, `MatchEnumInput` picks a variant out of a set, and `EnumInputMatches` tests one variant
+plus extra aliases. They compare against the variant's own `String()`, so adding a variant makes it
+typeable with no parser edit and the accepted input can't drift from the display form.
+
+- Never drop a token an enum used to accept. Pass it to `EnumInputMatches` as an alias — `mirrored`
+  for `buddy-mirror`, `read-lock` for `locked-read`, `auto` for `auto-restore`, the raw `0`-`7` for
+  `--data-state`. Renaming what users type is a breaking change; accepting a second spelling isn't.
+- Aliases are required where the two forms name different things: `read-lock` says what is *blocked*
+  and `locked-read` says what is *locked*, so no normalization can derive one from the other.
+- Help and error messages advertise the display form, since that's what the user just read in the
+  output; build them from `String()` so they can't go stale. Mention legacy tokens as also-accepted
+  rather than leading with them.
+- Single-word enums (`NodeType`) need only case folding — don't reach for `NormalizeEnumInput`
+  there, or separator noise like `me_` starts matching a prefix.
+
+### Not enum output
+
+Two things look like enum output and follow their own rules:
+
+- **Error enums.** `OpsErr` and `StorageBenchError` implement `error`, so their `String()` is an
+  error message and follows the Errors section, not this one.
+- **Values crossing a boundary.** A wire, ABI or third-party field keeps its own literal even when
+  the display form now happens to match it — the license server's `net_proto` parameter spells out
+  `"tcp"` and `"rdma"` rather than calling `NicType.String()`. Pinning an external contract to a
+  display string is how a cosmetic change becomes a protocol break.
+
+Litmus: the table and `--output=json` show the same word for a given value; that word has no spaces,
+no capitals and no digits unless the value is genuinely out of range; and pasting it back into the
+flag it came from works.
 
 ## Errors
 
@@ -87,6 +153,8 @@ the root help's "Exit Codes" section before use.
 
 - Names are lowercase `kebab-case` and env-var-friendly (each maps to `BEEGFS_<FLAG>`). Prefer long
   flags; add a short flag only when it's genuinely common.
+- Flag *values* are lowercase `kebab-case` too (`json-pretty`, `read-write-lock`), which is also how
+  enums print, so a value read out of the output can be typed straight back into a flag (see Enums).
 - Descriptions are capitalized and end with a period — deliberately the opposite of `Short`.
 - Use the shared BeeGFS pflag types (`common/beegfs`) for BeeGFS values (node types, entity IDs, …),
   and standard `pflag` otherwise. Reach for `bflag` only when a command wraps an external CLI utility
@@ -141,6 +209,8 @@ differs from the user docs, so don't "reconcile" it back.
 
 - [ ] Streams: results → stdout (`Printomatic`, or `fmt` plus a JSON path); everything else → stderr (`cmdfmt.Printf`).
 - [ ] Backend returns data/errors — no printing, no `os.Exit`.
+- [ ] Enums: `String()` is lowercase `kebab-case` with a matching `MarshalJSON`; only error enums differ.
+- [ ] Enum input goes through `NormalizeEnumInput`/`MatchEnumInput`/`EnumInputMatches` and keeps every previously accepted token as an alias.
 - [ ] Errors: lowercase, no trailing punctuation, `%w`, no leading/stacked `error`/`failed to`/`unable to`.
 - [ ] Exit codes via named `util.CtlExitCode` constants.
 - [ ] `Short`: imperative, no period. Flag descriptions: capitalized, with a period.
